@@ -1,0 +1,12 @@
+#!/bin/bash
+# User-level launcher, no shell profile modification.
+set -euo pipefail
+export PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+STATE="$HOME/Library/Application Support/PALE Snapshot/default"
+if [[ ${1:-} == --state ]]; then
+    [[ $# -ge 3 ]] || { echo 'Usage: pale-snapshot --state DIR COMMAND' >&2; exit 2; }
+    STATE="$2"; shift 2
+fi
+SCRIPT="$STATE/snapshot.py"
+[[ -f "$SCRIPT" ]] || { echo 'Profile not installed. Use snapshot.py init and install-copy, or install.command.' >&2; exit 1; }
+exec python3 "$SCRIPT" --state "$STATE" "$@"
