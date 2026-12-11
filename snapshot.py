@@ -380,9 +380,25 @@ def workspace_path(value):
 def diff(repo, older, newer, file=None):
     refs = [output(git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'))
             for ref in (older, newer)]
-    args = ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', *refs, '--']
-    if file is not None: args.append('workspace/' + workspace_path(file))
-    data = git(repo, *args).stdout
+    paths = []
+    if file is not None:
+        target = 'workspace/' + workspace_path(file)
+        kinds = []
+        for ref in refs:
+            row = git(repo, '--literal-pathspecs', 'ls-tree', '-z', ref, '--', target).stdout
+            kinds.append(row.split(b'\t', 1)[0].split()[1] if row else None)
+        if b'blob' not in kinds:
+            if b'tree' in kinds:
+                raise RuntimeError('--file names a directory, not a file; choose an exact file.')
+            raise RuntimeError('File is absent from both snapshots; check the exact path.')
+        if b'tree' in kinds:
+            # The file is gone on the directory side. Diff against Git's implicit
+            # empty tree so the file addition/deletion survives without its children.
+            empty = output(git(repo, 'hash-object', '-t', 'tree', '--stdin', data=b''))
+            refs[kinds.index(b'tree')] = empty
+        paths.append(target)
+    data = git(repo, '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
+               '--no-color', *refs, '--', *paths).stdout
     sys.stdout.buffer.write(data)
 
 
