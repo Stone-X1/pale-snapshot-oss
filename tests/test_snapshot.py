@@ -104,6 +104,41 @@ class SnapshotTests(unittest.TestCase):
             dest=self.root/'bad'; self.cli('restore','--file',path,'--to',dest,ok=False)
             self.assertFalse(dest.exists())
 
+    def test_diff_missing_file_is_not_an_unchanged_file(self):
+        ref = self.head()
+        self.assertEqual(self.cli('diff', ref, '--file', '笔记/第一章.md').stdout, '')
+        result = self.cli('diff', ref, '--file', '笔记/第十一章.md', ok=False)
+        self.assertIn('absent from both snapshots', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_diff_directory_never_prints_its_descendants(self):
+        old = self.head()
+        self.put('笔记/第二章.md', b'A different chapter.\n')
+        self.cli('snapshot')
+        result = self.cli('diff', old, '--file', '笔记', ok=False)
+        self.assertIn('directory', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_diff_file_replaced_by_directory_never_expands_scope(self):
+        self.put('Draft.md', b'A draft.\n')
+        self.cli('snapshot'); old = self.head()
+        (self.source / 'Draft.md').unlink()
+        self.put('Draft.md/Unrelated.md', b'Another document.\n')
+        self.cli('snapshot')
+        new = self.head()
+        for start, end, line in ((old, new, '-A draft.'), (new, old, '+A draft.')):
+            result = self.cli('diff', start, end, '--file', 'Draft.md').stdout
+            self.assertIn(line, result)
+            self.assertNotIn('Unrelated.md', result)
+            self.assertNotIn('Another document.', result)
+
+    def test_diff_single_file_added_or_removed(self):
+        old = self.head()
+        self.put('Notes [A].md', b'New paragraph.\n')
+        self.cli('snapshot'); new = self.head()
+        self.assertIn('+New paragraph.', self.cli('diff', old, new, '--file', 'Notes [A].md').stdout)
+        self.assertIn('-New paragraph.', self.cli('diff', new, old, '--file', 'Notes [A].md').stdout)
+
     def test_diff_literal_path(self):
         old=self.head(); self.put('笔记/第一章.md',b'edited\n'); self.put('new.md',b'unrelated\n')
         self.cli('snapshot'); result=self.cli('diff',old,'--file','笔记/第一章.md')
