@@ -15,6 +15,27 @@ Independent, read-only Git snapshots of local Markdown workspaces. Built for mac
 - Optional dedicated **private** GitHub repository, checked for visibility and repository ID before push. Local capture does not depend on network.
 - Recovery into a **new** directory, never a reset or automatic merge of the working folder.
 
+## Try a recovery before installing anything
+
+Run this from the checkout on macOS or Linux with Python 3.10+ and Git. It uses invented text and separate temporary source, history and recovery directories. It does **not** register a schedule, enable a remote, or touch an existing workspace.
+
+```sh
+trial=$(mktemp -d)
+mkdir "$trial/source"
+printf '%s\n' 'The last ferry left at six.' > "$trial/source/Chapter.md"
+
+python3 snapshot.py --state "$trial/state" init "$trial/source"
+python3 snapshot.py --state "$trial/state" mark first-draft
+printf '%s\n' 'The last ferry left at seven.' > "$trial/source/Chapter.md"
+python3 snapshot.py --state "$trial/state" snapshot --message 'Change the departure time'
+python3 snapshot.py --state "$trial/state" restore first-draft --to "$trial/recovered"
+
+cat "$trial/recovered/Chapter.md"  # six: the marked draft
+cat "$trial/source/Chapter.md"     # seven: your current copy is untouched
+```
+
+Snapshot sees files **on disk** when a capture runs; it cannot reconstruct every keystroke between captures. For experiments with editing history inside Obsidian, see [PALE Revisions](https://github.com/Stone-X1/pale-revisions-oss). Neither tool on the same disk is an independent backup if that disk fails.
+
 ## Quick start
 
 Python 3.10+, Git 2.30+ recommended, macOS or Linux for core CLI. Only macOS supports the scheduler. No Python third-party dependencies. GitHub CLI (`gh`) is optional.
