@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
+import errno
 import io
 import shutil
 import datetime as dt
@@ -331,9 +333,48 @@ def snapshot(state, cfg, message=None, tag=None, captured=None):
     return 0
 
 
+def publish_new_directory(staged, dest):
+    """Only publish using the filesystem's atomic no-replace operation."""
+    abi = {'darwin': ('renameatx_np', 0x00000004),  # RENAME_EXCL
+           'linux': ('renameat2', 1)}                # RENAME_NOREPLACE
+    name, flags = abi.get(sys.platform, (None, None))
+    fn = getattr(ctypes.CDLL(None, use_errno=True), name, None) if name else None
+    if fn is None:
+        raise RuntimeError('Atomic no-overwrite restore is unavailable on this platform.')
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    with contextlib.ExitStack() as stack:
+        src_fd = os.open(staged.parent, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, src_fd)
+        dst_fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, dst_fd)
+        if fn(src_fd, os.fsencode(staged.name), dst_fd, os.fsencode(dest.name), flags) != 0:
+            err = ctypes.get_errno()
+            if err in (errno.EEXIST, errno.ENOTEMPTY):
+                raise FileExistsError('Recovery destination is already occupied; nothing replaced.')
+            if err in (errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise RuntimeError('Filesystem does not support atomic no-overwrite restore.')
+            raise OSError(err, os.strerror(err))
+
+
+def verify_staged_blob(path, oid):
+    algorithm = {40: 'sha1', 64: 'sha256'}.get(len(oid))
+    if not algorithm:
+        raise RuntimeError('Unsupported Git object ID.')
+    with path.open('rb') as f:
+        h = hashlib.new(algorithm, b'blob ' + str(os.fstat(f.fileno()).st_size).encode() + b'\0')
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    if h.hexdigest() != oid:
+        raise RuntimeError('Recovered file failed object verification; destination not published.')
+
+
 def recover(repo, ref, dest, forbidden=(), file=None):
-    dest = Path(dest).expanduser().resolve()
-    if dest.exists() or any(within(dest, p) for p in forbidden): raise RuntimeError('Recovery destination must be new and outside source/state.')
+    requested = Path(dest).expanduser()
+    # Resolve the trusted parent, not the final entry (which may be a dangling link).
+    dest = requested.parent.resolve() / requested.name
+    if requested.name in ('', '..') or os.path.lexists(dest) or any(within(dest, p) for p in forbidden):
+        raise RuntimeError('Recovery destination must be new and outside source/state.')
     commit = output(git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'))
     items = []
     # Validate every path before creating destination. Reject case-insensitive collisions.
@@ -357,16 +398,18 @@ def recover(repo, ref, dest, forbidden=(), file=None):
         if not items: raise RuntimeError('File is not present in selected snapshot.')
     if not items: raise RuntimeError('Empty recovery tree.')
     dest.parent.mkdir(parents=True, exist_ok=True)
-    # Build privately, then use exclusive destination creation. Never replace old data.
-    dest.mkdir(mode=0o700)
-    try:
+    # A hard kill can leave a private staging folder, never an incomplete final folder.
+    with tempfile.TemporaryDirectory(prefix='.pale-restore-', dir=dest.parent) as scratch:
+        staged = Path(scratch) / 'contents'
+        staged.mkdir(mode=0o700)
         for rel, mode, oid in items:
-            path = dest / rel; path.parent.mkdir(parents=True, exist_ok=True)
+            path = staged / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
             with path.open('xb') as f:
                 git(repo, 'cat-file', 'blob', oid, stdout=f)
+            verify_staged_blob(path, oid)
             path.chmod(0o700 if mode == b'100755' else 0o600)
-    except Exception:
-        print('Recovery incomplete; inspect the new destination; original untouched.', file=sys.stderr); raise
+        publish_new_directory(staged, dest)
     print(f'Restored {len(items)} files to {dest}')
 
 
