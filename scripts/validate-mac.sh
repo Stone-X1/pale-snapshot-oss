@@ -47,12 +47,19 @@ run install-copy
 bash scripts/pale-snapshot --state "$STATE" status
 run schedule
 EXPECTED_VERSION=$(python3 snapshot.py --version)
+AGENT_CONFIRMED=0
 for attempt in $(seq 1 20); do
     if run status | python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(not (s.get("agent_registered") and s.get("last_agent_success") and s.get("agent_version") == sys.argv[1]))' "$EXPECTED_VERSION"; then
+        AGENT_CONFIRMED=1
         break
     fi
     sleep 2
 done
+if [[ "$AGENT_CONFIRMED" != 1 ]]; then
+    run status
+    echo "FAIL: scheduled agent did not report a successful run on version $EXPECTED_VERSION within 40 seconds." >&2
+    exit 1
+fi
 run doctor
 run status
 echo 'PASS: synthetic Mac validation; does not establish long-term reliability.'

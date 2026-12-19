@@ -17,21 +17,60 @@ Independent, read-only Git snapshots of local Markdown workspaces. Built for mac
 
 ## Try a recovery before installing anything
 
-Run this from the checkout on macOS or Linux with Python 3.10+ and Git. It uses invented text and separate temporary source, history and recovery directories. It does **not** register a schedule, enable a remote, or touch an existing workspace.
+You need Python 3.10+ and Git. On macOS or Linux, clone the public source and check out the exact reviewed tag or commit you want to test:
 
 ```sh
-trial=$(mktemp -d)
-mkdir "$trial/source"
-printf '%s\n' 'The last ferry left at six.' > "$trial/source/Chapter.md"
+git clone https://github.com/Stone-X1/pale-snapshot-oss.git
+cd pale-snapshot-oss
+git checkout --detach YOUR_REVIEWED_TAG_OR_FULL_COMMIT
+python3 snapshot.py --version
+```
 
-python3 snapshot.py --state "$trial/state" init "$trial/source"
-python3 snapshot.py --state "$trial/state" mark first-draft
-printf '%s\n' 'The last ferry left at seven.' > "$trial/source/Chapter.md"
-python3 snapshot.py --state "$trial/state" snapshot --message 'Change the departure time'
-python3 snapshot.py --state "$trial/state" restore first-draft --to "$trial/recovered"
+Replace `YOUR_REVIEWED_TAG_OR_FULL_COMMIT` before running the checkout command. If using a release ZIP instead, compare its checksum with the published manifest, extract it, and run the same commands below from the extracted folder.
 
-cat "$trial/recovered/Chapter.md"  # six: the marked draft
-cat "$trial/source/Chapter.md"     # seven: your current copy is untouched
+This hands-on demo uses invented text and a small binary attachment, with all state in a new temporary directory. No scheduler, GitHub login, or existing workspace is involved.
+
+```sh
+(
+  set -eu
+  trial=$(mktemp -d)
+  run() { python3 snapshot.py --state "$trial/state" "$@" >/dev/null; }
+  mkdir -p "$trial/source/Attachments"
+  printf '%s\n' 'The last ferry left at six.' > "$trial/source/Chapter.md"
+  printf '\000\001\377' > "$trial/source/Attachments/sample.bin"
+
+  run init "$trial/source"
+  run mark first-draft
+  printf '%s\n' 'The last ferry left at seven.' > "$trial/source/Chapter.md"
+  run snapshot --message 'Change the departure time'
+
+  run restore first-draft --to "$trial/recovered"
+  printf '%s\n' 'The last ferry left at six.' | cmp - "$trial/recovered/Chapter.md"
+  cmp "$trial/source/Attachments/sample.bin" "$trial/recovered/Attachments/sample.bin"
+  printf '%s\n' 'The last ferry left at seven.' | cmp - "$trial/source/Chapter.md"
+  printf 'Recovered draft: '; cat "$trial/recovered/Chapter.md"
+  printf 'Current note:    '; cat "$trial/source/Chapter.md"
+
+  mkdir "$trial/occupied"
+  printf '%s\n' 'Keep me.' > "$trial/occupied/keep.txt"
+  if run restore first-draft --to "$trial/occupied" 2>"$trial/refusal.log"; then
+    echo 'ERROR: restore accepted an existing destination.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Keep me.' | cmp - "$trial/occupied/keep.txt"
+  test ! -e "$trial/occupied/Chapter.md"
+  run verify
+  echo 'PASS: attachment matched; occupied destination was left untouched.'
+  printf 'Demo files: %s\n' "$trial"
+)
+```
+
+Verified output, excluding the temporary path:
+
+```text
+Recovered draft: The last ferry left at six.
+Current note:    The last ferry left at seven.
+PASS: attachment matched; occupied destination was left untouched.
 ```
 
 Snapshot sees files **on disk** when a capture runs; it cannot reconstruct every keystroke between captures. For experiments with editing history inside Obsidian, see [PALE Revisions](https://github.com/Stone-X1/pale-revisions-oss). Neither tool on the same disk is an independent backup if that disk fails.
