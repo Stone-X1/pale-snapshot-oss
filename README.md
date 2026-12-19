@@ -51,7 +51,7 @@ python3 snapshot.py history
 python3 snapshot.py restore --to "$HOME/Recovered-Notes"
 ```
 
-Choose an existing Markdown folder. The restore destination must not exist. The default state is `~/Library/Application Support/PALE Snapshot/default` on macOS and `~/.local/share/pale-snapshot/default` on Linux. Pass `--state DIR` before the subcommand to choose a separate profile. On macOS, `schedule` registers automatic runs and `pause` stops them without deleting anything. Verify `last_agent_success` and `agent_version` after the agent actually runs. Run `doctor` to check history, freshness, source access and agent installation. Sleep, logout, permissions and offline storage may delay captures.
+Choose an existing Markdown folder. The restore destination must not exist. It appears only after all selected files have been written and checked; an existing folder, file or link is never replaced. The default state is `~/Library/Application Support/PALE Snapshot/default` on macOS and `~/.local/share/pale-snapshot/default` on Linux. Pass `--state DIR` before the subcommand to choose a separate profile. On macOS, `schedule` registers automatic runs and `pause` stops them without deleting anything. Verify `last_agent_success` and `agent_version` after the agent actually runs. Run `doctor` to check history, freshness, source access and agent installation. Sleep, logout, permissions and offline storage may delay captures.
 
 Use a distinct `--state` directory per workspace. Rerun `schedule` after updating the program or Python.
 

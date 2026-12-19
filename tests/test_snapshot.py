@@ -47,6 +47,99 @@ class SnapshotTests(unittest.TestCase):
     def test_no_overwrite(self):
         self.cli('restore','--to',self.source,ok=False); self.cli('restore','--to',self.source/'new',ok=False)
         self.assertFalse((self.source/'new').exists()); self.assertEqual((self.source/'笔记/第一章.md').read_bytes(),b'hello\r\n')
+    def test_restore_refuses_occupied_names(self):
+        absent = self.root/'missing-target'
+        for kind in ('file', 'directory', 'dangling'):
+            dest = self.root/kind
+            if kind == 'file': dest.write_bytes(b'untouched')
+            elif kind == 'directory': dest.mkdir()
+            else: dest.symlink_to(absent)
+            before = dest.lstat()
+            self.cli('restore', '--to', dest, ok=False)
+            self.assertEqual(dest.lstat().st_ino, before.st_ino)
+            if kind == 'file': self.assertEqual(dest.read_bytes(), b'untouched')
+            elif kind == 'directory': self.assertEqual(list(dest.iterdir()), [])
+            else: self.assertEqual(dest.readlink(), absent)
+        self.assertFalse(absent.exists())
+
+    def test_publish_never_replaces_late_arrival(self):
+        publish = s.publish_new_directory
+        for kind in ('file', 'empty-dir', 'dangling'):
+            dest = self.root/('late-' + kind)
+            def arrive(staged, requested):
+                self.assertFalse(os.path.lexists(requested))
+                self.assertTrue((staged/'assets/image.bin').is_file())
+                if kind == 'file': requested.write_bytes(b'another process')
+                elif kind == 'empty-dir': requested.mkdir()
+                else: requested.symlink_to(self.root/'nowhere')
+                occupied = requested.lstat().st_ino
+                try: publish(staged, requested)
+                finally: self.assertEqual(requested.lstat().st_ino, occupied)
+            with patch.object(s, 'publish_new_directory', arrive), self.assertRaises(OSError):
+                s.recover(self.repo, 'HEAD', dest)
+            if kind == 'file': self.assertEqual(dest.read_bytes(), b'another process')
+            elif kind == 'empty-dir': self.assertEqual(list(dest.iterdir()), [])
+            else: self.assertTrue(dest.is_symlink()); self.assertFalse((self.root/'nowhere').exists())
+            self.assertEqual(list(self.root.glob('.pale-restore-*')), [])
+
+    def test_staging_failure_and_corrupt_output(self):
+        recorded_git = s.git
+        for kind in ('io-error', 'wrong-bytes'):
+            dest = self.root/kind; seen = []
+            def write(repo, *args, **kwargs):
+                if args[:2] == ('cat-file', 'blob'):
+                    seen.append(args[-1]); self.assertFalse(os.path.lexists(dest))
+                    if len(seen) == 2:
+                        kwargs['stdout'].write(b'incomplete')
+                        if kind == 'io-error': raise OSError('synthetic write interruption')
+                        return subprocess.CompletedProcess([], 0)
+                return recorded_git(repo, *args, **kwargs)
+            with patch.object(s, 'git', write), self.assertRaises((RuntimeError, OSError)):
+                s.recover(self.repo, 'HEAD', dest)
+            self.assertEqual(len(seen), 2)
+            self.assertFalse(os.path.lexists(dest))
+            self.assertEqual(list(self.root.glob('.pale-restore-*')), [])
+        healthy = self.root/'retry-new'
+        self.cli('restore', '--to', healthy)
+        self.assertEqual((healthy/'assets/image.bin').read_bytes(), b'\x00\xff\x01')
+        self.assertEqual((healthy/'笔记/第一章.md').read_bytes(), b'hello\r\n')
+
+    def test_unsupported_publish_has_no_fallback(self):
+        dest = self.root/'unsupported'
+        with patch.object(s.sys, 'platform', 'unknown'), self.assertRaisesRegex(RuntimeError, 'unavailable'):
+            s.recover(self.repo, 'HEAD', dest)
+        self.assertFalse(os.path.lexists(dest))
+        self.assertEqual(list(self.root.glob('.pale-restore-*')), [])
+
+    def test_killed_restore_exposes_no_partial_final(self):
+        # Block after the first real, verified staged blob, not after an arbitrary delay.
+        import select
+        child = """import runpy,sys
+from pathlib import Path
+g=runpy.run_path(sys.argv[1]); recover=g['recover']; verify=g['verify_staged_blob']
+def gate(p,oid):
+    verify(p,oid); print('staged',flush=True); sys.stdin.buffer.read(1)
+recover.__globals__['verify_staged_blob']=gate
+recover(Path(sys.argv[2]), 'HEAD', Path(sys.argv[3]))
+"""
+        dest = self.root/'visible-only-when-complete'
+        with subprocess.Popen([sys.executable, '-IB', '-c', child, str(SCRIPT), str(self.repo), str(dest)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+                self.assertEqual(proc.stdout.readline(), b'staged\n')
+                self.assertFalse(os.path.lexists(dest))
+            finally:
+                proc.kill(); proc.wait(timeout=5)
+        self.assertFalse(os.path.lexists(dest))
+        leftover = list(self.root.glob('.pale-restore-*'))
+        self.assertEqual(len(leftover), 1)
+        self.assertEqual(leftover[0].stat().st_mode & 0o777, 0o700)
+        self.cli('restore', '--to', dest)
+        expected = {'.gitattributes', '.gitignore', '笔记/第一章.md', 'assets/image.bin'}
+        self.assertEqual({p.relative_to(dest).as_posix() for p in dest.rglob('*') if p.is_file()}, expected)
+        for path in expected: self.assertEqual((dest/path).read_bytes(), (self.source/path).read_bytes())
+
     def test_symlink(self):
         old=self.head(); (self.source/'linked.md').symlink_to('/tmp/nonexistent'); self.cli('snapshot',ok=False); self.assertEqual(self.head(),old)
     def test_empty(self):
